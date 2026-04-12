@@ -1,14 +1,9 @@
-import os
-import sys
-
 import torch
 import torch.nn as nn
 from torchvision import transforms
 from torchvision.models import mobilenet_v3_small, MobileNet_V3_Small_Weights
 
-# segmentation.py lives at the repo root
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from segmentation import MobileNetV3UNet
+from .segmentation import MobileNetV3UNet
 
 
 # Image pre-processing pipelines expected by each model
