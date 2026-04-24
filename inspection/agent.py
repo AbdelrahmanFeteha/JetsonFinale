@@ -31,8 +31,9 @@ from api import get_command, post_inspection
 from .camera import open_camera, grab_stable_frame
 from .models import load_segmentation_model, build_classification_model, load_classification_weights
 from .inference import infer_frame, bgr_to_base64_jpeg
-from .audio import record_audio_wav, wav_to_spectrogram_b64
+from .audio import record_audio_wav, wav_to_spectrogram_b64, trim_wav, STARTUP_TRIM_S
 from .audio_inference import run_crack_detection
+from .local_db import init_db, save_inspection
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -86,7 +87,7 @@ def parse_args():
     ap.add_argument("--audio-device",   default="hw:0,0",
                     help="ALSA capture device (default: hw:2,0)")
     ap.add_argument("--audio-duration", type=int, default=1,
-                    help="Recording duration in seconds (default: 1 — model trained on 0.20s hammer impacts)")
+                    help="Recording duration in seconds (default: 1 — first 0.2s trimmed as mic startup)")
     ap.add_argument("--audio-model",    default="models/best_audio_model.pt",
                     help="Path to 1D CNN weights file (default: best_audio_model.pt)")
 
@@ -165,6 +166,7 @@ def collect_audio_payload(args, audio_model_path: Path) -> dict:
         if not ok or not os.path.exists(wav_path):
             print("[WARN] Audio recording failed — omitting audio from payload.")
             return empty
+        trim_wav(wav_path, STARTUP_TRIM_S)
         return process_wav(wav_path, audio_model_path)
     finally:
         if os.path.exists(wav_path):
@@ -232,6 +234,9 @@ def main():
     cls_model = load_classification_weights(build_classification_model(device), str(cls_path), device)
     print("[INFO] Visual models loaded.")
 
+    # Local SQLite backup
+    local_db = init_db()
+
     # Polling loop
     while True:
         try:
@@ -260,7 +265,7 @@ def main():
 
             t0 = time.time()
 
-            prob_crack, has_crack, sev_score, sev_level, features, mask_area, mask = infer_frame(
+            prob_crack, has_crack, sev_score, _sev_level, features, mask_area, mask = infer_frame(  # sev_level removed from payload
                 frame_bgr=frame,
                 seg_model=seg_model,
                 cls_model=cls_model,
@@ -284,7 +289,7 @@ def main():
                 "has_crack":        bool(has_crack),
                 "confidence":       vis_confidence,
                 "severity_score":   float(sev_score) if sev_score is not None else None,
-                "severity_level":   sev_level,
+                # "severity_level": _sev_level,  # removed — ground station no longer expects this field
                 "crack_geometry": {
                     "mask_area_px": int(features["mask_area_px"]) if features else None,
                     "length_px":    int(features["length_px"])    if features else None,
@@ -333,13 +338,25 @@ def main():
                 "visual":                visual,
             }
 
-            resp = post_inspection(args.api_base, payload)
-            print(
-                f"[OK] id={inspection_id} "
-                f"audio_crack={top_has_crack} audio_conf={top_confidence:.3f} "
-                f"visual_crack={has_crack} visual_conf={vis_confidence:.3f} "
-                f"time={dt:.2f}s resp={resp}"
-            )
+            # POST to ground station, then save locally regardless of outcome
+            sent = False
+            try:
+                resp = post_inspection(args.api_base, payload)
+                sent = True
+                print(
+                    f"[OK] id={inspection_id} "
+                    f"audio_crack={top_has_crack} audio_conf={top_confidence:.3f} "
+                    f"visual_crack={has_crack} visual_conf={vis_confidence:.3f} "
+                    f"time={dt:.2f}s resp={resp}"
+                )
+            except Exception as post_err:
+                print(f"[WARN] POST to GS failed (saved locally): {post_err}")
+            finally:
+                try:
+                    save_inspection(local_db, payload, sent=sent)
+                    print(f"[LOCAL] Saved id={inspection_id} sent={sent}")
+                except Exception as db_err:
+                    print(f"[WARN] Local DB write failed: {db_err}")
 
         except Exception as e:
             print(f"[ERROR] Inspection failed: {e}")

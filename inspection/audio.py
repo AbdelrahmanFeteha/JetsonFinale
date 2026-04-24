@@ -11,6 +11,25 @@ Public API:
 import base64
 import io
 import subprocess
+import wave
+
+STARTUP_TRIM_S = 0.20  # seconds to chop from the start of every live recording (mic startup pop)
+
+
+def trim_wav(wav_path: str, trim_seconds: float) -> None:
+    """Rewrite wav_path in-place, removing the first trim_seconds of audio."""
+    with wave.open(wav_path, "rb") as wf:
+        params     = wf.getparams()
+        sr         = wf.getframerate()
+        n_frames   = wf.getnframes()
+        skip       = min(int(sr * trim_seconds), n_frames)
+        wf.setpos(skip)
+        audio_data = wf.readframes(n_frames - skip)
+
+    with wave.open(wav_path, "wb") as wf:
+        wf.setparams(params)
+        wf.setnframes(0)
+        wf.writeframes(audio_data)
 
 
 def record_audio_wav(device: str, duration: int, output_path: str) -> bool:
